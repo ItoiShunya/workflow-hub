@@ -11,20 +11,37 @@
       h1 { font-size: 18px; margin: 0 0 4px; }
       #me { font-size: 12px; opacity: 0.6; margin-bottom: 16px; }
       h2 { font-size: 14px; margin: 20px 0 8px; }
+      [hidden] { display: none !important; }
       textarea { width: 100%; box-sizing: border-box; min-height: 90px; padding: 8px; font: inherit; }
       ul { list-style: none; padding: 0; margin: 0; }
       li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #8884; }
-      .dot { width: 8px; height: 8px; border-radius: 50%; background: #2a2; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #2a2; flex: none; }
       .dot.off { background: #888; }
       .name { flex: 1; }
+      .tag { margin-left: 8px; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #2a26; }
       button { padding: 6px 12px; cursor: pointer; }
+      input.code { width: 110px; padding: 6px; font: inherit; letter-spacing: 2px; }
       #empty { opacity: 0.6; font-size: 13px; }
-      #log { font-size: 12px; opacity: 0.7; margin-top: 12px; min-height: 1em; }
+      #log { font-size: 12px; opacity: 0.8; margin-top: 12px; min-height: 1em; }
+      .card { border: 1px solid #8886; border-radius: 8px; padding: 12px; margin-bottom: 8px; }
+      .card pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0; font: inherit; max-height: 160px; overflow: auto; }
+      .bigcode { font-size: 32px; font-weight: bold; letter-spacing: 6px; margin: 8px 0 12px; }
+      .actions { display: flex; gap: 8px; }
     </style>
   </head>
   <body>
     <h1>WorkflowHub</h1>
     <div id="me"></div>
+
+    <section id="pairs-section" hidden>
+      <h2>ペアリングの要求</h2>
+      <div id="pairs"></div>
+    </section>
+
+    <section id="inbox-section" hidden>
+      <h2>受信（確認待ち）</h2>
+      <div id="inbox"></div>
+    </section>
 
     <h2>送る内容</h2>
     <textarea id="text" placeholder="ここにテキストやURLを入力して、送り先を選びます"></textarea>
