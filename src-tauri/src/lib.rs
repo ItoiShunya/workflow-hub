@@ -17,6 +17,12 @@ fn device_name() -> String {
         .collect()
 }
 
+// フロントエンドから自分のデバイス名を取得する
+#[tauri::command]
+fn get_device_name() -> String {
+    device_name()
+}
+
 // --- mDNS（デバイス発見）の処理 ---
 fn setup_mdns(app: AppHandle, name: String) {
     thread::spawn(move || {
@@ -107,6 +113,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard::init())
         .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![get_device_name])
         .setup(|app| {
             let name = device_name();
             setup_mdns(app.handle().clone(), name.clone());

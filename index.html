@@ -1,44 +1,39 @@
 <!doctype html>
-<html lang="en">
+<html lang="ja">
   <head>
-    <link rel="icon" href="data:," />
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="icon" href="data:," />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri App</title>
-    <script type="module" src="/src/main.ts" defer></script>
+    <title>WorkflowHub</title>
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { margin: 0; padding: 20px; max-width: 560px; }
+      h1 { font-size: 18px; margin: 0 0 4px; }
+      #me { font-size: 12px; opacity: 0.6; margin-bottom: 16px; }
+      h2 { font-size: 14px; margin: 20px 0 8px; }
+      textarea { width: 100%; box-sizing: border-box; min-height: 90px; padding: 8px; font: inherit; }
+      ul { list-style: none; padding: 0; margin: 0; }
+      li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #8884; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #2a2; }
+      .dot.off { background: #888; }
+      .name { flex: 1; }
+      button { padding: 6px 12px; cursor: pointer; }
+      #empty { opacity: 0.6; font-size: 13px; }
+      #log { font-size: 12px; opacity: 0.7; margin-top: 12px; min-height: 1em; }
+    </style>
   </head>
-
   <body>
-    <main class="container">
-      <h1>Welcome to Tauri</h1>
+    <h1>WorkflowHub</h1>
+    <div id="me"></div>
 
-      <div class="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/src/assets/vite.svg" class="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img
-            src="/src/assets/tauri.svg"
-            class="logo tauri"
-            alt="Tauri logo"
-          />
-        </a>
-        <a href="https://www.typescriptlang.org/docs" target="_blank">
-          <img
-            src="/src/assets/typescript.svg"
-            class="logo typescript"
-            alt="typescript logo"
-          />
-        </a>
-      </div>
-      <p>Click on the Tauri logo to learn more about the framework</p>
+    <h2>送る内容</h2>
+    <textarea id="text" placeholder="ここにテキストやURLを入力して、送り先を選びます"></textarea>
 
-      <form class="row" id="greet-form">
-        <input id="greet-input" placeholder="Enter a name..." />
-        <button type="submit">Greet</button>
-      </form>
-      <p id="greet-msg"></p>
-    </main>
+    <h2>近くのデバイス</h2>
+    <ul id="devices"></ul>
+    <div id="empty">デバイスを探しています…（相手のPCでもアプリを起動してください）</div>
+    <div id="log"></div>
+
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

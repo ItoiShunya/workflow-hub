@@ -11,6 +11,7 @@
     "clipboard:allow-stop-monitor",
     "clipboard:allow-is-monitor-running",
     "clipboard:read-all",
+    "clipboard:allow-write-text",
     "notification:default"
   ]
 }
