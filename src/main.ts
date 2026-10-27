@@ -766,8 +766,12 @@ async function init() {
 init().catch(console.error);
 
 // ホットリロード時にリスナー・接続を解除（二重登録防止）
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => {
+// ホットリロード時にリスナー・接続を解除（二重登録防止）
+const hot = (
+  import.meta as unknown as { hot?: { dispose: (cb: () => void) => void } }
+).hot;
+if (hot) {
+  hot.dispose(() => {
     unlisteners.forEach((fn) => fn());
     peers.forEach((p) => p.ws?.close());
     peers.clear();
