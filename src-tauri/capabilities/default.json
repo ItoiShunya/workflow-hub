@@ -13,6 +13,9 @@
     "clipboard:default",
     "clipboard:read-all",
     "clipboard:allow-write-text",
-    "notification:default"
+    "notification:default",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled"
   ]
 }

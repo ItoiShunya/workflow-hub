@@ -413,12 +413,24 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard::init())
         .plugin(tauri_plugin_notification::init())
+        // PC起動時の自動起動。自動起動のときは「--hidden」を付けて、画面を出さずにトレイに入る
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
         .invoke_handler(tauri::generate_handler![
             get_device_name,
             set_trusted,
             send_file
         ])
         .setup(|app| {
+            // 自動起動（--hidden）のときは、画面を出さずにトレイだけに入る
+            if std::env::args().any(|a| a == "--hidden") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+
             let trusted: Trusted = Arc::new(Mutex::new(HashMap::new()));
             app.manage(TrustedState(trusted.clone()));
 
