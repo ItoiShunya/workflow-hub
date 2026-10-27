@@ -9,6 +9,7 @@
     "core:window:allow-unminimize",
     "core:window:allow-set-focus",
     "opener:default",
+    "opener:allow-reveal-item-in-dir",
     "clipboard:default",
     "clipboard:allow-start-monitor",
     "clipboard:allow-stop-monitor",

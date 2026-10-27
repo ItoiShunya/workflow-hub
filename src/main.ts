@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   isPermissionGranted,
   requestPermission,
@@ -17,14 +18,19 @@ console.log("システムの監視を開始しました...");
 
 // ---------- 画面の部品 ----------
 const $text = document.getElementById("text") as HTMLTextAreaElement;
+const $files = document.getElementById("files") as HTMLDivElement;
+const $clear = document.getElementById("clear") as HTMLButtonElement;
 const $devices = document.getElementById("devices") as HTMLUListElement;
 const $empty = document.getElementById("empty") as HTMLDivElement;
 const $log = document.getElementById("log") as HTMLDivElement;
 const $me = document.getElementById("me") as HTMLDivElement;
+const $auto = document.getElementById("auto") as HTMLInputElement;
 const $pairsSection = document.getElementById("pairs-section") as HTMLElement;
 const $pairs = document.getElementById("pairs") as HTMLDivElement;
 const $inboxSection = document.getElementById("inbox-section") as HTMLElement;
 const $inbox = document.getElementById("inbox") as HTMLDivElement;
+const $receivedSection = document.getElementById("received-section") as HTMLElement;
+const $received = document.getElementById("received") as HTMLDivElement;
 
 function showLog(msg: string) {
   $log.textContent = msg;
@@ -60,8 +66,10 @@ function randomCode() {
   return String(a[0] % 1000000).padStart(6, "0");
 }
 
-// ---------- ペア済みデバイスの保存（名前 → 共有トークン） ----------
+// ---------- 設定の保存 ----------
 const TRUST_KEY = "workflowhub.trusted";
+const AUTO_KEY = "workflowhub.autoAccept";
+
 function loadTrusted(): Record<string, string> {
   try {
     return JSON.parse(localStorage.getItem(TRUST_KEY) ?? "{}");
@@ -70,13 +78,37 @@ function loadTrusted(): Record<string, string> {
   }
 }
 const trusted: Record<string, string> = loadTrusted();
+
+// ペア済み一覧を保存し、Rust側（ファイル受信の認証）にも同期する
 function saveTrusted() {
   try {
     localStorage.setItem(TRUST_KEY, JSON.stringify(trusted));
   } catch (e) {
     console.warn("ペア情報を保存できませんでした:", e);
   }
+  syncTrusted();
 }
+function syncTrusted() {
+  invoke("set_trusted", { map: trusted }).catch(console.error);
+}
+
+function loadAuto(): boolean {
+  try {
+    return localStorage.getItem(AUTO_KEY) !== "false"; // 初期値はオン
+  } catch {
+    return true;
+  }
+}
+let autoAccept = loadAuto();
+$auto.checked = autoAccept;
+$auto.onchange = () => {
+  autoAccept = $auto.checked;
+  try {
+    localStorage.setItem(AUTO_KEY, String(autoAccept));
+  } catch {
+    /* 保存できなくても動作には影響しない */
+  }
+};
 
 // ---------- クリップボード監視（このPC内の処理） ----------
 let lastText = "";
@@ -85,6 +117,10 @@ let lastTime = 0;
 function markHandled(text: string) {
   lastText = text;
   lastTime = Date.now();
+}
+
+function isUrl(text: string) {
+  return /^https?:\/\/\S+$/.test(text.trim());
 }
 
 async function handleClipboardText(raw: string) {
@@ -104,10 +140,6 @@ async function handleClipboardText(raw: string) {
   }
 }
 
-function isUrl(text: string) {
-  return /^https?:\/\/\S+$/.test(text.trim());
-}
-
 // ---------- デバイス管理 ----------
 type DeviceInfo = { name: string; addrs: string[]; port: number };
 type Peer = { info: DeviceInfo; ws: WebSocket | null };
@@ -120,13 +152,16 @@ function shortName(fullname: string) {
   return fullname.split(".")[0];
 }
 
-function findPeerWs(name: string): WebSocket | null {
+function findPeer(name: string): Peer | null {
   for (const [key, peer] of peers) {
-    if (shortName(key) === name && peer.ws?.readyState === WebSocket.OPEN) {
-      return peer.ws;
-    }
+    if (shortName(key) === name) return peer;
   }
   return null;
+}
+
+function findPeerWs(name: string): WebSocket | null {
+  const ws = findPeer(name)?.ws;
+  return ws && ws.readyState === WebSocket.OPEN ? ws : null;
 }
 
 // 相手のサーバーへ自分から接続する。双方が互いに接続し合う
@@ -171,11 +206,9 @@ function sendTo(name: string, payload: Record<string, unknown>): boolean {
 const PAIR_TTL_MS = 60_000;
 const MAX_ATTEMPTS = 3;
 
-// 受け取った側：相手に入力してもらうコードを表示中
 type IncomingPair = { code: string; attempts: number; timer: number };
 const incomingPairs = new Map<string, IncomingPair>();
 
-// 要求した側：相手の画面のコード入力待ち
 type OutgoingPair = { timer: number };
 const outgoingPairs = new Map<string, OutgoingPair>();
 const codeDrafts = new Map<string, string>();
@@ -230,37 +263,87 @@ function unpair(name: string) {
   render();
 }
 
-// ---------- テキスト送信 ----------
-function sendText(name: string) {
+// ---------- 送るファイルの選択（ドラッグ&ドロップ） ----------
+const selectedFiles: string[] = [];
+
+function baseName(path: string) {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+function addFiles(paths: string[]) {
+  for (const p of paths) {
+    if (!selectedFiles.includes(p)) selectedFiles.push(p);
+  }
+  render();
+}
+
+$clear.onclick = () => {
+  $text.value = "";
+  selectedFiles.length = 0;
+  showLog("");
+  render();
+};
+
+// ---------- 送信（テキスト＋ファイル） ----------
+let sending = false;
+
+async function sendAll(name: string) {
+  if (sending) return;
   const text = $text.value.trim();
-  if (!text) {
-    showLog("送る内容を入力してください");
+  if (!text && selectedFiles.length === 0) {
+    showLog("送る内容を入力するか、ファイルをドロップしてください");
     return;
   }
   const token = trusted[name];
-  if (!token) {
-    showLog("先にペアリングしてください");
+  const info = findPeer(name)?.info;
+  if (!token || !info || info.addrs.length === 0) {
+    showLog("先にペアリングしてください（または相手と接続されていません）");
     return;
   }
-  if (sendTo(name, { type: "text", token, text })) {
+
+  sending = true;
+  render();
+  try {
+    if (text && !sendTo(name, { type: "text", token, text })) return;
+
+    for (const path of [...selectedFiles]) {
+      showLog(`${baseName(path)} を送信中…`);
+      await invoke("send_file", {
+        path,
+        addr: info.addrs[0],
+        port: info.port,
+        from: myName,
+        token,
+      });
+    }
     showLog(`${name} に送りました`);
+  } catch (e) {
+    showLog(`送信に失敗しました: ${e}`);
+  } finally {
+    sending = false;
+    render();
   }
 }
 
-// ---------- 受信箱（確認待ち） ----------
+// ---------- 受信箱（自動受け取りをオフにしたときの確認待ち） ----------
 type InboxItem = { id: string; from: string; text: string };
 const inbox: InboxItem[] = [];
 
-async function acceptItem(item: InboxItem, open: boolean) {
-  markHandled(item.text.trim());
-  await writeText(item.text);
-  if (open && isUrl(item.text)) {
+// テキストを自分のクリップボードに入れる（URLなら開く）
+async function deliverText(text: string, open: boolean) {
+  markHandled(text.trim());
+  await writeText(text);
+  if (open && isUrl(text)) {
     try {
-      await openUrl(item.text.trim());
+      await openUrl(text.trim());
     } catch (e) {
       console.error("ブラウザ起動エラー:", e);
     }
   }
+}
+
+async function acceptItem(item: InboxItem, open: boolean) {
+  await deliverText(item.text, open);
   removeItem(item.id);
   showLog(open ? "URLを開きました" : "クリップボードにコピーしました");
 }
@@ -271,7 +354,26 @@ function removeItem(id: string) {
   render();
 }
 
-// ---------- 受信処理 ----------
+// ---------- 受信したファイルの一覧 ----------
+type ReceivedFile = { id: string; from: string; name: string; path: string; size: number };
+const receivedFiles: ReceivedFile[] = [];
+
+function formatSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+async function handleFileReceived(f: { from: string; name: string; path: string; size: number }) {
+  console.log("ファイル受信:", f);
+  receivedFiles.unshift({ id: randomHex(8), ...f });
+  if (receivedFiles.length > 20) receivedFiles.length = 20;
+  render();
+  await notify(`${f.from} からファイルを受信`, `${f.name}（${formatSize(f.size)}）`);
+}
+
+// ---------- メッセージ受信 ----------
 type Msg = {
   type?: string;
   from?: string;
@@ -376,10 +478,16 @@ async function handleIncoming(raw: string) {
         console.warn("未ペアリングの相手からのメッセージを無視しました:", from);
         break;
       }
-      inbox.push({ id: randomHex(8), from, text: msg.text });
-      render();
-      await notify(`${from} から受信`, msg.text.slice(0, 100));
-      await bringToFront();
+      if (autoAccept) {
+        await deliverText(msg.text, true);
+        showLog(`${from} から受け取りました`);
+        await notify(`${from} から受信`, msg.text.slice(0, 100));
+      } else {
+        inbox.push({ id: randomHex(8), from, text: msg.text });
+        render();
+        await notify(`${from} から受信`, msg.text.slice(0, 100));
+        await bringToFront();
+      }
       break;
     }
   }
@@ -392,6 +500,25 @@ function button(label: string, onClick: () => void, disabled = false) {
   b.disabled = disabled;
   b.onclick = onClick;
   return b;
+}
+
+function renderFiles() {
+  $files.innerHTML = "";
+  for (const path of selectedFiles) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = `📎 ${baseName(path)}`;
+    row.append(
+      name,
+      button("外す", () => {
+        selectedFiles.splice(selectedFiles.indexOf(path), 1);
+        render();
+      }),
+    );
+    $files.append(row);
+  }
 }
 
 function renderDevices() {
@@ -422,7 +549,7 @@ function renderDevices() {
 
     if (paired) {
       li.append(
-        button("送る", () => sendText(name), !connected),
+        button("送る", () => sendAll(name), !connected || sending),
         button("解除", () => unpair(name)),
       );
     } else if (outgoingPairs.has(name)) {
@@ -499,10 +626,41 @@ function renderInbox() {
   }
 }
 
+function renderReceived() {
+  $received.innerHTML = "";
+  $receivedSection.hidden = receivedFiles.length === 0;
+
+  for (const f of receivedFiles) {
+    const box = document.createElement("div");
+    box.className = "card";
+
+    const title = document.createElement("div");
+    title.textContent = `${f.from} から: ${f.name}（${formatSize(f.size)}）`;
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(
+      button("場所を開く", () => {
+        revealItemInDir(f.path).catch((e) => showLog(`開けませんでした: ${e}`));
+      }),
+      button("一覧から消す", () => {
+        const i = receivedFiles.findIndex((x) => x.id === f.id);
+        if (i >= 0) receivedFiles.splice(i, 1);
+        render();
+      }),
+    );
+
+    box.append(title, actions);
+    $received.append(box);
+  }
+}
+
 function render() {
+  renderFiles();
   renderDevices();
   renderPairRequests();
   renderInbox();
+  renderReceived();
 }
 
 // ---------- 起動 ----------
@@ -511,6 +669,7 @@ const unlisteners: Array<() => void> = [];
 async function init() {
   myName = await invoke<string>("get_device_name");
   $me.textContent = `このPC: ${myName}`;
+  syncTrusted(); // 保存済みのペア情報をRust側へ渡す
 
   await startListening();
   console.log("クリップボード監視エンジンが起動しました");
@@ -534,6 +693,39 @@ async function init() {
 
   unlisteners.push(
     await listen<string>("ws-message", (event) => handleIncoming(event.payload)),
+  );
+
+  unlisteners.push(
+    await listen<{ from: string; name: string; path: string; size: number }>(
+      "file-received",
+      (event) => handleFileReceived(event.payload),
+    ),
+  );
+
+  unlisteners.push(
+    await listen<{ name: string; sent: number; size: number }>(
+      "send-progress",
+      (event) => {
+        const { name, sent, size } = event.payload;
+        const pct = size > 0 ? Math.min(100, Math.floor((sent / size) * 100)) : 100;
+        showLog(`${name} を送信中… ${pct}%`);
+      },
+    ),
+  );
+
+  // ファイルのドラッグ&ドロップ
+  unlisteners.push(
+    await getCurrentWebview().onDragDropEvent((event) => {
+      const p = event.payload;
+      if (p.type === "enter" || p.type === "over") {
+        document.body.classList.add("dragging");
+      } else if (p.type === "drop") {
+        document.body.classList.remove("dragging");
+        addFiles(p.paths);
+      } else {
+        document.body.classList.remove("dragging");
+      }
+    }),
   );
 
   render();

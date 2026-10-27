@@ -8,6 +8,12 @@
     <style>
       :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
       body { margin: 0; padding: 20px; max-width: 560px; }
+      body.dragging::after {
+        content: "ここにドロップして送るファイルに追加";
+        position: fixed; inset: 8px; display: flex; align-items: center; justify-content: center;
+        border: 3px dashed #4a9eff; border-radius: 12px; background: #4a9eff22;
+        font-size: 18px; pointer-events: none;
+      }
       h1 { font-size: 18px; margin: 0 0 4px; }
       #me { font-size: 12px; opacity: 0.6; margin-bottom: 16px; }
       h2 { font-size: 14px; margin: 20px 0 8px; }
@@ -17,16 +23,20 @@
       li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #8884; }
       .dot { width: 8px; height: 8px; border-radius: 50%; background: #2a2; flex: none; }
       .dot.off { background: #888; }
-      .name { flex: 1; }
+      .name { flex: 1; word-break: break-all; }
       .tag { margin-left: 8px; font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #2a26; }
       button { padding: 6px 12px; cursor: pointer; }
       input.code { width: 110px; padding: 6px; font: inherit; letter-spacing: 2px; }
       #empty { opacity: 0.6; font-size: 13px; }
       #log { font-size: 12px; opacity: 0.8; margin-top: 12px; min-height: 1em; }
+      .hint { font-size: 12px; opacity: 0.6; margin: 6px 0; }
+      .row { display: flex; align-items: center; gap: 8px; }
+      .row .name { font-size: 13px; }
       .card { border: 1px solid #8886; border-radius: 8px; padding: 12px; margin-bottom: 8px; }
       .card pre { white-space: pre-wrap; word-break: break-all; margin: 8px 0; font: inherit; max-height: 160px; overflow: auto; }
       .bigcode { font-size: 32px; font-weight: bold; letter-spacing: 6px; margin: 8px 0 12px; }
       .actions { display: flex; gap: 8px; }
+      label.opt { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 16px; }
     </style>
   </head>
   <body>
@@ -43,13 +53,29 @@
       <div id="inbox"></div>
     </section>
 
+    <section id="received-section" hidden>
+      <h2>受信したファイル</h2>
+      <div id="received"></div>
+    </section>
+
     <h2>送る内容</h2>
-    <textarea id="text" placeholder="ここにテキストやURLを入力して、送り先を選びます"></textarea>
+    <textarea id="text" placeholder="テキストやURLを入力、またはファイルをこの画面にドラッグ&ドロップ"></textarea>
+    <div id="files"></div>
+    <div class="row">
+      <button id="clear">内容をクリア</button>
+      <span class="hint">ファイルは画面にドラッグ&ドロップで追加（フォルダは不可）</span>
+    </div>
 
     <h2>近くのデバイス</h2>
     <ul id="devices"></ul>
     <div id="empty">デバイスを探しています…（相手のPCでもアプリを起動してください）</div>
     <div id="log"></div>
+
+    <label class="opt">
+      <input type="checkbox" id="auto" checked />
+      ペア済みの相手からのテキスト・URLは、確認せず自動で受け取る
+    </label>
+    <div class="hint">ファイルは常に自動で、ダウンロードフォルダの「WorkflowHub」に保存されます</div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
