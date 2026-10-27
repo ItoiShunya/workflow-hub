@@ -11,9 +11,6 @@
     "opener:default",
     "opener:allow-reveal-item-in-dir",
     "clipboard:default",
-    "clipboard:allow-start-monitor",
-    "clipboard:allow-stop-monitor",
-    "clipboard:allow-is-monitor-running",
     "clipboard:read-all",
     "clipboard:allow-write-text",
     "notification:default"
