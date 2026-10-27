@@ -1,18 +1,16 @@
+/// <reference types="vite/client" />
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   isPermissionGranted,
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
-import {
-  onTextUpdate,
-  startListening,
-  writeText,
-} from "tauri-plugin-clipboard-api";
+import { readText, writeText } from "tauri-plugin-clipboard-api";
 
 console.log("システムの監視を開始しました...");
 
@@ -25,6 +23,7 @@ const $empty = document.getElementById("empty") as HTMLDivElement;
 const $log = document.getElementById("log") as HTMLDivElement;
 const $me = document.getElementById("me") as HTMLDivElement;
 const $auto = document.getElementById("auto") as HTMLInputElement;
+const $autostart = document.getElementById("autostart") as HTMLInputElement;
 const $pairsSection = document.getElementById("pairs-section") as HTMLElement;
 const $pairs = document.getElementById("pairs") as HTMLDivElement;
 const $inboxSection = document.getElementById("inbox-section") as HTMLElement;
@@ -110,34 +109,9 @@ $auto.onchange = () => {
   }
 };
 
-// ---------- クリップボード監視（このPC内の処理） ----------
-let lastText = "";
-let lastTime = 0;
-
-function markHandled(text: string) {
-  lastText = text;
-  lastTime = Date.now();
-}
-
+// ---------- URL判定 ----------
 function isUrl(text: string) {
   return /^https?:\/\/\S+$/.test(text.trim());
-}
-
-async function handleClipboardText(raw: string) {
-  const text = raw.trim();
-  if (!text || (text === lastText && Date.now() - lastTime < 1500)) return;
-  markHandled(text);
-
-  console.log("自動検知:", text);
-  if (isUrl(text)) {
-    try {
-      await openUrl(text);
-    } catch (e) {
-      console.error("ブラウザ起動エラー:", e);
-    }
-  } else {
-    await notify("クリップボード", text.slice(0, 100));
-  }
 }
 
 // ---------- デバイス管理 ----------
@@ -331,7 +305,6 @@ const inbox: InboxItem[] = [];
 
 // テキストを自分のクリップボードに入れる（URLなら開く）
 async function deliverText(text: string, open: boolean) {
-  markHandled(text.trim());
   await writeText(text);
   if (open && isUrl(text)) {
     try {
@@ -663,6 +636,44 @@ function render() {
   renderReceived();
 }
 
+// ---------- 画面を開かずに送る（トレイ／ショートカット） ----------
+async function sendClipboardToPeer() {
+  let text = "";
+  try {
+    text = ((await readText()) ?? "").trim();
+  } catch {
+    /* 画像など、テキスト以外のときは空として扱う */
+  }
+  if (!text) {
+    await notify("送れません", "クリップボードにテキストがありません");
+    return;
+  }
+
+  // ペア済みで、いま接続できている相手
+  const targets: string[] = [];
+  for (const [key, peer] of peers) {
+    const name = shortName(key);
+    if (trusted[name] && peer.ws?.readyState === WebSocket.OPEN) targets.push(name);
+  }
+
+  if (targets.length === 0) {
+    await notify("送れません", "接続中のペア済みの相手がいません");
+    return;
+  }
+  if (targets.length > 1) {
+    // 相手が複数のときは、画面で選んでもらう
+    $text.value = text;
+    showLog("送り先を選んでください");
+    await bringToFront();
+    return;
+  }
+
+  const name = targets[0];
+  if (sendTo(name, { type: "text", token: trusted[name], text })) {
+    await notify("送りました", `${name} に送りました`);
+  }
+}
+
 // ---------- 起動 ----------
 const unlisteners: Array<() => void> = [];
 
@@ -671,9 +682,23 @@ async function init() {
   $me.textContent = `このPC: ${myName}`;
   syncTrusted(); // 保存済みのペア情報をRust側へ渡す
 
-  await startListening();
-  console.log("クリップボード監視エンジンが起動しました");
-  unlisteners.push(await onTextUpdate(handleClipboardText));
+  // PC起動時の自動起動の設定
+  try {
+    $autostart.checked = await isEnabled();
+  } catch (e) {
+    console.warn("自動起動の状態を取得できませんでした:", e);
+  }
+  $autostart.onchange = async () => {
+    const want = $autostart.checked;
+    try {
+      if (want) await enable();
+      else await disable();
+      showLog(want ? "PC起動時に自動で起動します" : "自動起動をやめました");
+    } catch (e) {
+      $autostart.checked = !want; // 失敗したら元に戻す
+      showLog(`自動起動の設定に失敗しました: ${e}`);
+    }
+  };
 
   unlisteners.push(
     await listen<DeviceInfo>("device-found", (event) => {
@@ -711,6 +736,13 @@ async function init() {
         showLog(`${name} を送信中… ${pct}%`);
       },
     ),
+  );
+
+  // トレイのメニュー／ショートカットからの「クリップボードを送る」
+  unlisteners.push(
+    await listen("send-clipboard", () => {
+      sendClipboardToPeer().catch(console.error);
+    }),
   );
 
   // ファイルのドラッグ&ドロップ
