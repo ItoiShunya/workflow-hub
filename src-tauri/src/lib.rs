@@ -366,8 +366,15 @@ fn show_main_window(app: &AppHandle) {
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "WorkflowHubを開く", true, None::<&str>)?;
+    let send = MenuItem::with_id(
+        app,
+        "send",
+        "クリップボードを相手に送る (Ctrl+Shift+Y)",
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&send, &open, &quit])?;
 
     TrayIconBuilder::new()
         .icon(app.default_window_icon().unwrap().clone())
@@ -376,6 +383,9 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false) // 左クリックは「開く」、右クリックでメニュー
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
+            "send" => {
+                let _ = app.emit("send-clipboard", ());
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -416,6 +426,31 @@ pub fn run() {
             setup_mdns(app.handle().clone(), name.clone());
             setup_server(app.handle().clone(), name, trusted);
             setup_tray(app)?;
+
+            // ショートカット Ctrl+Shift+Y：画面を開かずにクリップボードを相手へ送る
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_global_shortcut::{
+                    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+                };
+                let send_shortcut =
+                    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyY);
+                app.handle().plugin(
+                    tauri_plugin_global_shortcut::Builder::new()
+                        .with_handler(move |app, shortcut, event| {
+                            if shortcut == &send_shortcut
+                                && event.state() == ShortcutState::Pressed
+                            {
+                                let _ = app.emit("send-clipboard", ());
+                            }
+                        })
+                        .build(),
+                )?;
+                // 他のアプリと被って登録できなくても、アプリ自体は起動させる
+                if let Err(e) = app.global_shortcut().register(send_shortcut) {
+                    eprintln!("ショートカットを登録できませんでした: {e}");
+                }
+            }
             Ok(())
         })
         // ×ボタンでは終了せず、ウィンドウを隠してトレイに常駐する
