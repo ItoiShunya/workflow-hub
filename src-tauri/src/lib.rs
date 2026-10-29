@@ -33,6 +33,19 @@ fn device_name() -> String {
         .collect()
 }
 
+// 発見済みのデバイス（画面の準備前に届いた通知を取りこぼさないために覚えておく）
+type Discovered = Arc<Mutex<HashMap<String, serde_json::Value>>>;
+struct DiscoveredState(Discovered);
+
+#[tauri::command]
+fn get_devices(state: tauri::State<'_, DiscoveredState>) -> Vec<serde_json::Value> {
+    state
+        .0
+        .lock()
+        .map(|g| g.values().cloned().collect())
+        .unwrap_or_default()
+}
+
 // フロントエンドから自分のデバイス名を取得する
 #[tauri::command]
 fn get_device_name() -> String {
@@ -254,7 +267,7 @@ where
 }
 
 // --- mDNS（デバイス発見）の処理 ---
-fn setup_mdns(app: AppHandle, name: String) {
+fn setup_mdns(app: AppHandle, name: String, discovered: Discovered) {
     thread::spawn(move || {
         let mdns = ServiceDaemon::new().expect("mDNSの起動に失敗");
 
@@ -283,16 +296,20 @@ fn setup_mdns(app: AppHandle, name: String) {
                         .map(|a| a.to_string())
                         .filter(|a| !a.contains(':'))
                         .collect();
-                    let _ = app.emit(
-                        "device-found",
-                        serde_json::json!({
-                            "name": fullname,
-                            "addrs": addrs,
-                            "port": info.get_port(),
-                        }),
-                    );
+                    let payload = serde_json::json!({
+                        "name": fullname,
+                        "addrs": addrs,
+                        "port": info.get_port(),
+                    });
+                    if let Ok(mut g) = discovered.lock() {
+                        g.insert(fullname.clone(), payload.clone());
+                    }
+                    let _ = app.emit("device-found", payload);
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => {
+                    if let Ok(mut g) = discovered.lock() {
+                        g.remove(&fullname);
+                    }
                     let _ = app.emit("device-lost", fullname);
                 }
                 _ => {}
@@ -420,6 +437,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             get_device_name,
+            get_devices,
             set_trusted,
             send_file
         ])
@@ -435,7 +453,9 @@ pub fn run() {
             app.manage(TrustedState(trusted.clone()));
 
             let name = device_name();
-            setup_mdns(app.handle().clone(), name.clone());
+            let discovered: Discovered = Arc::new(Mutex::new(HashMap::new()));
+            app.manage(DiscoveredState(discovered.clone()));
+            setup_mdns(app.handle().clone(), name.clone(), discovered);
             setup_server(app.handle().clone(), name, trusted);
             setup_tray(app)?;
 

@@ -1,4 +1,3 @@
-/// <reference types="vite/client" />
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -138,6 +137,30 @@ function findPeerWs(name: string): WebSocket | null {
   return ws && ws.readyState === WebSocket.OPEN ? ws : null;
 }
 
+// 切断されたとき、間隔を空けながら再接続する（3秒→6秒→…→最大60秒）。
+// つながっている間は何もしないので、待機中の負荷はない。
+const retryCount = new Map<string, number>();
+const retryTimers = new Map<string, number>();
+
+function scheduleRetry(info: DeviceInfo) {
+  if (retryTimers.has(info.name)) return;
+  const n = retryCount.get(info.name) ?? 0;
+  retryCount.set(info.name, n + 1);
+  const delay = Math.min(60_000, 3_000 * 2 ** n);
+  const t = window.setTimeout(() => {
+    retryTimers.delete(info.name);
+    if (peers.has(info.name)) connectToPeer(info);
+  }, delay);
+  retryTimers.set(info.name, t);
+}
+
+function cancelRetry(name: string) {
+  const t = retryTimers.get(name);
+  if (t !== undefined) window.clearTimeout(t);
+  retryTimers.delete(name);
+  retryCount.delete(name);
+}
+
 // 相手のサーバーへ自分から接続する。双方が互いに接続し合う
 function connectToPeer(info: DeviceInfo) {
   const existing = peers.get(info.name);
@@ -154,12 +177,14 @@ function connectToPeer(info: DeviceInfo) {
 
   ws.onopen = () => {
     console.log("接続成功:", info.name);
+    retryCount.delete(info.name);
     render();
   };
   ws.onerror = (e) => console.error("WebSocketエラー:", info.name, e);
   ws.onclose = () => {
     console.log("切断:", info.name);
     if (peers.get(info.name)?.ws === ws) peer.ws = null;
+    if (peers.has(info.name)) scheduleRetry(info);
     render();
   };
   render();
@@ -710,6 +735,7 @@ async function init() {
   unlisteners.push(
     await listen<string>("device-lost", (event) => {
       console.log("デバイス消失:", event.payload);
+      cancelRetry(event.payload);
       peers.get(event.payload)?.ws?.close();
       peers.delete(event.payload);
       render();
@@ -760,18 +786,23 @@ async function init() {
     }),
   );
 
+  // 画面の準備前に見つかったデバイスを取りこぼさないよう、起動時に1回だけ
+  // Rust側の一覧を取得する（定期的な確認はしない）
+  try {
+    const found = await invoke<DeviceInfo[]>("get_devices");
+    found.forEach(connectToPeer);
+  } catch (e) {
+    console.warn("デバイス一覧を取得できませんでした:", e);
+  }
+
   render();
 }
 
 init().catch(console.error);
 
 // ホットリロード時にリスナー・接続を解除（二重登録防止）
-// ホットリロード時にリスナー・接続を解除（二重登録防止）
-const hot = (
-  import.meta as unknown as { hot?: { dispose: (cb: () => void) => void } }
-).hot;
-if (hot) {
-  hot.dispose(() => {
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
     unlisteners.forEach((fn) => fn());
     peers.forEach((p) => p.ws?.close());
     peers.clear();
