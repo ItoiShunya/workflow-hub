@@ -149,7 +149,9 @@ function scheduleRetry(info: DeviceInfo) {
   const delay = Math.min(60_000, 3_000 * 2 ** n);
   const t = window.setTimeout(() => {
     retryTimers.delete(info.name);
-    if (peers.has(info.name)) connectToPeer(info);
+    // 相手のIPが変わっている場合に備えて、最新の情報で接続し直す
+    const latest = peers.get(info.name)?.info;
+    if (latest) connectToPeer(latest);
   }, delay);
   retryTimers.set(info.name, t);
 }
@@ -201,9 +203,40 @@ function sendTo(name: string, payload: Record<string, unknown>): boolean {
   return true;
 }
 
+// ---------- 文章の送信と、届いたかの確認 ----------
+// 送ったあと、相手が「受け取った」と返事をしたかを確認する
+// （接続が実は切れていても、send() だけでは分からないため）
+type SendResult = "ok" | "unconfirmed" | "failed";
+const pendingAcks = new Map<string, () => void>();
+
+function sendTextWithAck(name: string, token: string, text: string): Promise<SendResult> {
+  return new Promise((resolve) => {
+    const id = randomHex(8);
+    const timer = window.setTimeout(() => {
+      pendingAcks.delete(id);
+      resolve("unconfirmed");
+    }, 3000);
+    pendingAcks.set(id, () => {
+      window.clearTimeout(timer);
+      pendingAcks.delete(id);
+      resolve("ok");
+    });
+    if (!sendTo(name, { type: "text", token, text, id })) {
+      window.clearTimeout(timer);
+      pendingAcks.delete(id);
+      resolve("failed");
+    }
+  });
+}
+
 // ---------- ペアリング ----------
 const PAIR_TTL_MS = 60_000;
 const MAX_ATTEMPTS = 3;
+// ペアリング要求の連打・総当たり対策
+const PAIR_REQUEST_COOLDOWN_MS = 10_000;
+const PAIR_BLOCK_MS = 5 * 60_000;
+let lastPairRequestAt = 0;
+let pairBlockedUntil = 0;
 
 type IncomingPair = { code: string; attempts: number; timer: number };
 const incomingPairs = new Map<string, IncomingPair>();
@@ -303,7 +336,11 @@ async function sendAll(name: string) {
   sending = true;
   render();
   try {
-    if (text && !sendTo(name, { type: "text", token, text })) return;
+    let textResult: SendResult = "ok";
+    if (text) {
+      textResult = await sendTextWithAck(name, token, text);
+      if (textResult === "failed") return; // 接続されていない（理由は sendTo が表示済み）
+    }
 
     for (const path of [...selectedFiles]) {
       showLog(`${baseName(path)} を送信中…`);
@@ -315,7 +352,15 @@ async function sendAll(name: string) {
         token,
       });
     }
-    showLog(`${name} に送りました`);
+
+    if (textResult === "unconfirmed") {
+      // 届いたか確認できなかったときは、入力を残して、もう一度送れるようにする
+      showLog(`${name} に送りましたが、文章が届いたか確認できませんでした。相手の画面を確認してください`);
+    } else {
+      showLog(`${name} に送りました`);
+      $text.value = "";
+      selectedFiles.length = 0;
+    }
   } catch (e) {
     showLog(`送信に失敗しました: ${e}`);
   } finally {
@@ -380,6 +425,7 @@ type Msg = {
   text?: string;
   reason?: string;
   retry?: boolean;
+  id?: string;
 };
 
 async function handleIncoming(raw: string) {
@@ -394,6 +440,12 @@ async function handleIncoming(raw: string) {
 
   switch (msg.type) {
     case "pair-request": {
+      const now = Date.now();
+      if (now < pairBlockedUntil || now - lastPairRequestAt < PAIR_REQUEST_COOLDOWN_MS) {
+        sendTo(from, { type: "pair-fail", reason: "しばらくしてからもう一度試してください" });
+        break;
+      }
+      lastPairRequestAt = now;
       clearIncoming(from);
       const code = randomCode();
       const timer = window.setTimeout(() => {
@@ -415,15 +467,24 @@ async function handleIncoming(raw: string) {
       }
       if (msg.code === p.code) {
         const token = randomHex(32);
+        // 返事を送れたときだけ保存する（送れないと、片方だけがペア済みになってしまうため）
+        if (!sendTo(from, { type: "pair-accept", token })) {
+          showLog(`${from} に返事を送れず、ペアリングできませんでした。接続を確認してやり直してください`);
+          render();
+          break;
+        }
         trusted[from] = token;
         saveTrusted();
         clearIncoming(from);
-        sendTo(from, { type: "pair-accept", token });
         showLog(`${from} とペアリングしました`);
       } else {
         p.attempts += 1;
         const retry = p.attempts < MAX_ATTEMPTS;
-        if (!retry) clearIncoming(from);
+        if (!retry) {
+          clearIncoming(from);
+          // 総当たり対策：しばらく、新しいペアリング要求を受け付けない
+          pairBlockedUntil = Date.now() + PAIR_BLOCK_MS;
+        }
         sendTo(from, {
           type: "pair-fail",
           reason: retry ? "コードが違います" : "失敗が続いたため中止しました",
@@ -470,12 +531,19 @@ async function handleIncoming(raw: string) {
       break;
     }
 
+    case "ack": {
+      if (typeof msg.id === "string") pendingAcks.get(msg.id)?.();
+      break;
+    }
+
     case "text": {
       // ペア済みで、トークンが一致する相手だけ受け付ける
       if (!trusted[from] || msg.token !== trusted[from] || !msg.text) {
         console.warn("未ペアリングの相手からのメッセージを無視しました:", from);
         break;
       }
+      // 「受け取った」と送信側へ返事をする
+      if (typeof msg.id === "string") sendTo(from, { type: "ack", id: msg.id });
       if (autoAccept) {
         await deliverText(msg.text, true);
         showLog(`${from} から受け取りました`);
@@ -694,8 +762,13 @@ async function sendClipboardToPeer() {
   }
 
   const name = targets[0];
-  if (sendTo(name, { type: "text", token: trusted[name], text })) {
-    await notify("送りました", `${name} に送りました`);
+  const result = await sendTextWithAck(name, trusted[name], text);
+  if (result === "ok") {
+    await notify("届きました", `${name} に届きました`);
+  } else if (result === "unconfirmed") {
+    await notify("送りました（未確認）", `${name} に送りましたが、届いたか確認できませんでした`);
+  } else {
+    await notify("送れません", `${name} と接続されていません`);
   }
 }
 

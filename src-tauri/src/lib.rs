@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -109,7 +110,13 @@ async fn send_file(
     });
 
     let url = format!("http://{}:{}/upload", addr, port);
-    let resp = reqwest::Client::new()
+    // LAN内の通信なので、システムのプロキシは使わない。相手が応答しないときに固まらないよう、接続に期限を付ける
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("通信の準備に失敗しました: {e}"))?;
+    let resp = client
         .post(url)
         .header("x-from", from)
         .header("x-token", token)
@@ -269,19 +276,51 @@ where
 // --- mDNS（デバイス発見）の処理 ---
 fn setup_mdns(app: AppHandle, name: String, discovered: Discovered) {
     thread::spawn(move || {
-        let mdns = ServiceDaemon::new().expect("mDNSの起動に失敗");
+        // リリース版は panic = "abort" のため、ここで panic するとアプリごと落ちる。
+        // 失敗しても落とさず、成功するまで待って再試行する
+        // （ログイン直後でWi-Fiがまだつながっていなくても動くようにするため）
+        let mdns = loop {
+            match ServiceDaemon::new() {
+                Ok(d) => break d,
+                Err(e) => {
+                    eprintln!("mDNSの起動に失敗。再試行します: {e}");
+                    thread::sleep(Duration::from_secs(5));
+                }
+            }
+        };
 
-        let ip = local_ip_address::local_ip()
-            .expect("ローカルIPの取得に失敗")
-            .to_string();
+        let ip = loop {
+            match local_ip_address::local_ip() {
+                Ok(ip) => break ip.to_string(),
+                Err(e) => {
+                    eprintln!("ローカルIPを取得できません。再試行します: {e}");
+                    thread::sleep(Duration::from_secs(5));
+                }
+            }
+        };
         let host = format!("{}.local.", name);
 
-        let my_service = ServiceInfo::new(SERVICE_TYPE, &name, &host, ip.as_str(), PORT, None)
-            .expect("ServiceInfoの作成に失敗");
+        let my_service = match ServiceInfo::new(SERVICE_TYPE, &name, &host, ip.as_str(), PORT, None)
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ServiceInfoの作成に失敗: {e}");
+                return;
+            }
+        };
         let my_fullname = my_service.get_fullname().to_string();
-        mdns.register(my_service).expect("mDNS登録に失敗");
+        if let Err(e) = mdns.register(my_service) {
+            eprintln!("mDNS登録に失敗: {e}");
+            return;
+        }
 
-        let receiver = mdns.browse(SERVICE_TYPE).expect("検索に失敗");
+        let receiver = match mdns.browse(SERVICE_TYPE) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("検索に失敗: {e}");
+                return;
+            }
+        };
         while let Ok(event) = receiver.recv() {
             match event {
                 ServiceEvent::ServiceResolved(info) => {
@@ -348,7 +387,9 @@ fn setup_server(app: AppHandle, name: String, trusted: Trusted) {
         let ws_route = warp::path("ws").and(warp::ws()).map(move |ws: warp::ws::Ws| {
             let app = ws_app.clone();
             let name = ws_name.clone();
-            ws.on_upgrade(move |websocket| handle_connection(websocket, app, name))
+            // 認証前の相手から巨大なメッセージを送り込まれないよう、1MBに制限する
+            ws.max_message_size(1024 * 1024)
+                .on_upgrade(move |websocket| handle_connection(websocket, app, name))
         });
 
         let state = warp::any().map(move || (app.clone(), trusted.clone()));
@@ -366,9 +407,11 @@ fn setup_server(app: AppHandle, name: String, trusted: Trusted) {
                 },
             );
 
-        warp::serve(ws_route.or(upload_route))
-            .run(([0, 0, 0, 0], PORT))
-            .await;
+        // リリース版は panic = "abort" のため、ポートが使用中でも落とさずログだけ出す
+        match warp::serve(ws_route.or(upload_route)).try_bind_ephemeral(([0, 0, 0, 0], PORT)) {
+            Ok((_addr, server)) => server.await,
+            Err(e) => eprintln!("ポート{PORT}を使用できません（他のアプリが使用中の可能性）: {e}"),
+        }
     });
 }
 
