@@ -76,6 +76,40 @@ function loadTrusted(): Record<string, string> {
   }
 }
 const trusted: Record<string, string> = loadTrusted();
+// 旧バージョン（ホスト名をキーにしていた頃）のペア情報は使えないので捨てる。必要なら、ペアリングし直す
+for (const k of Object.keys(trusted)) {
+  if (!/^wh-[0-9a-f]{12}$/.test(k)) delete trusted[k];
+}
+
+// 相手の表示名（ID → ホスト名）。画面や通知では、IDではなく名前を出す。
+// オフラインの相手も名前で出せるよう、保存しておく
+const NAMES_KEY = "workflowhub.names";
+function loadNames(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(NAMES_KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+const names: Record<string, string> = loadNames();
+
+function rememberName(id: string, display: string) {
+  if (!display || names[id] === display) return;
+  names[id] = display;
+  try {
+    localStorage.setItem(NAMES_KEY, JSON.stringify(names));
+  } catch {
+    /* 保存できなくても動作には影響しない */
+  }
+}
+
+// IDから表示名を引く。同じ名前の端末が複数あるときは、IDの末尾4文字を添えて区別する
+function labelOf(id: string): string {
+  const n = names[id];
+  if (!n) return id;
+  const dup = Object.entries(names).some(([k, v]) => k !== id && v === n);
+  return dup ? `${n} (${id.slice(-4)})` : n;
+}
 
 // ペア済み一覧を保存し、Rust側（ファイル受信の認証）にも同期する
 function saveTrusted() {
@@ -114,13 +148,15 @@ function isUrl(text: string) {
 }
 
 // ---------- デバイス管理 ----------
-type DeviceInfo = { name: string; addrs: string[]; port: number };
+// name は mDNSのフルネーム（「wh-xxxx._workflowhub._tcp.local.」）、display は相手のホスト名
+type DeviceInfo = { name: string; display?: string; addrs: string[]; port: number };
 type Peer = { info: DeviceInfo; ws: WebSocket | null };
 
 const peers = new Map<string, Peer>(); // key = mDNSのフルネーム
-let myName = "";
+let myName = ""; // 自分のID（メッセージの送り主として使う）
+let myDisplay = ""; // 自分の表示名
 
-// 「PC-1._workflowhub._tcp.local.」→「PC-1」
+// 「wh-1a2b3c4d5e6f._workflowhub._tcp.local.」→「wh-1a2b3c4d5e6f」（= 相手のID）
 function shortName(fullname: string) {
   return fullname.split(".")[0];
 }
@@ -165,6 +201,7 @@ function cancelRetry(name: string) {
 
 // 相手のサーバーへ自分から接続する。双方が互いに接続し合う
 function connectToPeer(info: DeviceInfo) {
+  rememberName(shortName(info.name), info.display ?? "");
   const existing = peers.get(info.name);
   if (existing?.ws && existing.ws.readyState <= WebSocket.OPEN) return;
   if (info.addrs.length === 0) return;
@@ -250,11 +287,11 @@ function startPairing(name: string) {
   cancelOutgoing(name);
   const timer = window.setTimeout(() => {
     outgoingPairs.delete(name);
-    showLog(`${name} とのペアリングがタイムアウトしました`);
+    showLog(`${labelOf(name)} とのペアリングがタイムアウトしました`);
     render();
   }, PAIR_TTL_MS);
   outgoingPairs.set(name, { timer });
-  showLog(`${name} の画面に表示されるコードを入力してください`);
+  showLog(`${labelOf(name)} の画面に表示されるコードを入力してください`);
   render();
 }
 
@@ -291,7 +328,7 @@ function unpair(name: string) {
   if (token) sendTo(name, { type: "unpair", token });
   delete trusted[name];
   saveTrusted();
-  showLog(`${name} のペアを解除しました`);
+  showLog(`${labelOf(name)} のペアを解除しました`);
   render();
 }
 
@@ -355,9 +392,9 @@ async function sendAll(name: string) {
 
     if (textResult === "unconfirmed") {
       // 届いたか確認できなかったときは、入力を残して、もう一度送れるようにする
-      showLog(`${name} に送りましたが、文章が届いたか確認できませんでした。相手の画面を確認してください`);
+      showLog(`${labelOf(name)} に送りましたが、文章が届いたか確認できませんでした。相手の画面を確認してください`);
     } else {
-      showLog(`${name} に送りました`);
+      showLog(`${labelOf(name)} に送りました`);
       $text.value = "";
       selectedFiles.length = 0;
     }
@@ -413,7 +450,7 @@ async function handleFileReceived(f: { from: string; name: string; path: string;
   receivedFiles.unshift({ id: randomHex(8), ...f });
   if (receivedFiles.length > 20) receivedFiles.length = 20;
   render();
-  await notify(`${f.from} からファイルを受信`, `${f.name}（${formatSize(f.size)}）`);
+  await notify(`${labelOf(f.from)} からファイルを受信`,`${f.name}（${formatSize(f.size)}）`);
 }
 
 // ---------- メッセージ受信 ----------
@@ -454,7 +491,7 @@ async function handleIncoming(raw: string) {
       }, PAIR_TTL_MS);
       incomingPairs.set(from, { code, attempts: 0, timer });
       render();
-      await notify("ペアリングの要求", `${from} がペアリングを求めています`);
+      await notify("ペアリングの要求", `${labelOf(from)} がペアリングを求めています`);
       await bringToFront();
       break;
     }
@@ -469,14 +506,14 @@ async function handleIncoming(raw: string) {
         const token = randomHex(32);
         // 返事を送れたときだけ保存する（送れないと、片方だけがペア済みになってしまうため）
         if (!sendTo(from, { type: "pair-accept", token })) {
-          showLog(`${from} に返事を送れず、ペアリングできませんでした。接続を確認してやり直してください`);
+          showLog(`${labelOf(from)} に返事を送れず、ペアリングできませんでした。接続を確認してやり直してください`);
           render();
           break;
         }
         trusted[from] = token;
         saveTrusted();
         clearIncoming(from);
-        showLog(`${from} とペアリングしました`);
+        showLog(`${labelOf(from)} とペアリングしました`);
       } else {
         p.attempts += 1;
         const retry = p.attempts < MAX_ATTEMPTS;
@@ -500,7 +537,7 @@ async function handleIncoming(raw: string) {
       trusted[from] = msg.token;
       saveTrusted();
       cancelOutgoing(from);
-      showLog(`${from} とペアリングしました`);
+      showLog(`${labelOf(from)} とペアリングしました`);
       render();
       break;
     }
@@ -516,7 +553,7 @@ async function handleIncoming(raw: string) {
     case "pair-reject": {
       if (!outgoingPairs.has(from)) break;
       cancelOutgoing(from);
-      showLog(`${from} がペアリングを拒否しました`);
+      showLog(`${labelOf(from)} がペアリングを拒否しました`);
       render();
       break;
     }
@@ -525,7 +562,7 @@ async function handleIncoming(raw: string) {
       if (trusted[from] && msg.token === trusted[from]) {
         delete trusted[from];
         saveTrusted();
-        showLog(`${from} がペアを解除しました`);
+        showLog(`${labelOf(from)} がペアを解除しました`);
         render();
       }
       break;
@@ -546,12 +583,12 @@ async function handleIncoming(raw: string) {
       if (typeof msg.id === "string") sendTo(from, { type: "ack", id: msg.id });
       if (autoAccept) {
         await deliverText(msg.text, true);
-        showLog(`${from} から受け取りました`);
-        await notify(`${from} から受信`, msg.text.slice(0, 100));
+        showLog(`${labelOf(from)} から受け取りました`);
+        await notify(`${labelOf(from)} から受信`, msg.text.slice(0, 100));
       } else {
         inbox.push({ id: randomHex(8), from, text: msg.text });
         render();
-        await notify(`${from} から受信`, msg.text.slice(0, 100));
+        await notify(`${labelOf(from)} から受信`, msg.text.slice(0, 100));
         await bringToFront();
       }
       break;
@@ -603,7 +640,7 @@ function renderDevices() {
 
     const label = document.createElement("span");
     label.className = "name";
-    label.textContent = name;
+    label.textContent = labelOf(name);
     if (paired) {
       const tag = document.createElement("span");
       tag.className = "tag";
@@ -654,7 +691,7 @@ function renderPairRequests() {
     box.className = "card";
 
     const title = document.createElement("div");
-    title.textContent = `${name} がペアリングを求めています。相手の画面に、次のコードを入力してください。`;
+    title.textContent = `${labelOf(name)} がペアリングを求めています。相手の画面に、次のコードを入力してください。`;
 
     const code = document.createElement("div");
     code.className = "bigcode";
@@ -674,7 +711,7 @@ function renderInbox() {
     box.className = "card";
 
     const title = document.createElement("div");
-    title.textContent = `${item.from} から受信`;
+    title.textContent = `${labelOf(item.from)} から受信`;
 
     const body = document.createElement("pre");
     body.textContent = item.text;
@@ -701,7 +738,7 @@ function renderReceived() {
     box.className = "card";
 
     const title = document.createElement("div");
-    title.textContent = `${f.from} から: ${f.name}（${formatSize(f.size)}）`;
+    title.textContent = `${labelOf(f.from)} から:${f.name}（${formatSize(f.size)}）`;
 
     const actions = document.createElement("div");
     actions.className = "actions";
@@ -764,11 +801,11 @@ async function sendClipboardToPeer() {
   const name = targets[0];
   const result = await sendTextWithAck(name, trusted[name], text);
   if (result === "ok") {
-    await notify("届きました", `${name} に届きました`);
+    await notify("届きました", `${labelOf(name)} に届きました`);
   } else if (result === "unconfirmed") {
-    await notify("送りました（未確認）", `${name} に送りましたが、届いたか確認できませんでした`);
+    await notify("送りました（未確認）", `${labelOf(name)} に送りましたが、届いたか確認できませんでした`);
   } else {
-    await notify("送れません", `${name} と接続されていません`);
+    await notify("送れません", `${labelOf(name)} と接続されていません`);
   }
 }
 
@@ -776,8 +813,10 @@ async function sendClipboardToPeer() {
 const unlisteners: Array<() => void> = [];
 
 async function init() {
-  myName = await invoke<string>("get_device_name");
-  $me.textContent = `このPC: ${myName}`;
+  const me = await invoke<{ id: string; name: string }>("get_identity");
+  myName = me.id;
+  myDisplay = me.name;
+  $me.textContent = `このPC: ${myDisplay}`;
   syncTrusted(); // 保存済みのペア情報をRust側へ渡す
 
   // PC起動時の自動起動の設定

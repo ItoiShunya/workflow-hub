@@ -25,14 +25,51 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 1ファイルの上限 4G
 type Trusted = Arc<Mutex<HashMap<String, String>>>;
 struct TrustedState(Trusted);
 
-// ホスト名をmDNS向けに安全な文字列へ
-fn device_name() -> String {
+// 画面に表示する名前（ホスト名そのまま。日本語もOK）。長すぎると mDNS のTXTに入らないので切る
+fn display_name() -> String {
     gethostname::gethostname()
         .to_string_lossy()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .take(40)
         .collect()
 }
+
+// 端末の識別子（初回起動時に作って保存する）。例: "wh-1a2b3c4d5e6f"
+// mDNSの名前・ペア情報のキー・メッセージの送り主として使う。
+// ホスト名は被ることがある（日本語名だと全部「-」になる等）ので、IDで区別する
+const ID_FILE: &str = "device_id";
+
+fn is_valid_id(s: &str) -> bool {
+    s.len() == 15 && s.starts_with("wh-") && s[3..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn load_or_create_device_id(app: &tauri::App) -> String {
+    let dir = app.path().app_data_dir().ok();
+    if let Some(dir) = &dir {
+        if let Ok(s) = std::fs::read_to_string(dir.join(ID_FILE)) {
+            let s = s.trim().to_string();
+            if is_valid_id(&s) {
+                return s;
+            }
+        }
+    }
+    let id = format!("wh-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    if let Some(dir) = &dir {
+        let _ = std::fs::create_dir_all(dir);
+        if let Err(e) = std::fs::write(dir.join(ID_FILE), &id) {
+            eprintln!("デバイスIDを保存できませんでした（次回起動時に変わります）: {e}");
+        }
+    }
+    id
+}
+
+// 自分の情報（ID と表示名）
+#[derive(Clone, serde::Serialize)]
+struct Identity {
+    id: String,
+    name: String,
+}
+struct IdentityState(Identity);
 
 // 発見済みのデバイス（画面の準備前に届いた通知を取りこぼさないために覚えておく）
 type Discovered = Arc<Mutex<HashMap<String, serde_json::Value>>>;
@@ -47,10 +84,10 @@ fn get_devices(state: tauri::State<'_, DiscoveredState>) -> Vec<serde_json::Valu
         .unwrap_or_default()
 }
 
-// フロントエンドから自分のデバイス名を取得する
+// フロントエンドから自分のID・表示名を取得する
 #[tauri::command]
-fn get_device_name() -> String {
-    device_name()
+fn get_identity(state: tauri::State<'_, IdentityState>) -> Identity {
+    state.0.clone()
 }
 
 // フロントエンドからペア済み一覧を受け取る（ファイル受信の認証に使う）
@@ -274,7 +311,7 @@ where
 }
 
 // --- mDNS（デバイス発見）の処理 ---
-fn setup_mdns(app: AppHandle, name: String, discovered: Discovered) {
+fn setup_mdns(app: AppHandle, id: String, display: String, discovered: Discovered) {
     thread::spawn(move || {
         // リリース版は panic = "abort" のため、ここで panic するとアプリごと落ちる。
         // 失敗しても落とさず、成功するまで待って再試行する
@@ -298,9 +335,13 @@ fn setup_mdns(app: AppHandle, name: String, discovered: Discovered) {
                 }
             }
         };
-        let host = format!("{}.local.", name);
+        let host = format!("{}.local.", id);
 
-        let my_service = match ServiceInfo::new(SERVICE_TYPE, &name, &host, ip.as_str(), PORT, None)
+        // 表示名はTXTレコードに入れて相手に伝える（名前そのものはIDにする）
+        let mut props: HashMap<String, String> = HashMap::new();
+        props.insert("name".to_string(), display);
+
+        let my_service = match ServiceInfo::new(SERVICE_TYPE, &id, &host, ip.as_str(), PORT, props)
         {
             Ok(s) => s,
             Err(e) => {
@@ -335,8 +376,13 @@ fn setup_mdns(app: AppHandle, name: String, discovered: Discovered) {
                         .map(|a| a.to_string())
                         .filter(|a| !a.contains(':'))
                         .collect();
+                    let display = info
+                        .get_property_val_str("name")
+                        .unwrap_or("")
+                        .to_string();
                     let payload = serde_json::json!({
                         "name": fullname,
+                        "display": display,
                         "addrs": addrs,
                         "port": info.get_port(),
                     });
@@ -479,7 +525,7 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .invoke_handler(tauri::generate_handler![
-            get_device_name,
+            get_identity,
             get_devices,
             set_trusted,
             send_file
@@ -495,11 +541,16 @@ pub fn run() {
             let trusted: Trusted = Arc::new(Mutex::new(HashMap::new()));
             app.manage(TrustedState(trusted.clone()));
 
-            let name = device_name();
+            let id = load_or_create_device_id(app);
+            let display = display_name();
+            app.manage(IdentityState(Identity {
+                id: id.clone(),
+                name: display.clone(),
+            }));
             let discovered: Discovered = Arc::new(Mutex::new(HashMap::new()));
             app.manage(DiscoveredState(discovered.clone()));
-            setup_mdns(app.handle().clone(), name.clone(), discovered);
-            setup_server(app.handle().clone(), name, trusted);
+            setup_mdns(app.handle().clone(), id.clone(), display, discovered);
+            setup_server(app.handle().clone(), id, trusted);
             setup_tray(app)?;
 
             // ショートカット Ctrl+Shift+Y：画面を開かずにクリップボードを相手へ送る
