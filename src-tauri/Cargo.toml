@@ -1,8 +1,8 @@
 [package]
 name = "workflow-hub"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "同じネットワーク内のPC間で、テキスト・URL・ファイルを送る（疑似AirDrop）"
+authors = ["ItoiShunya"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -29,7 +29,6 @@ futures-util = "0.3"
 tauri-plugin-clipboard = "2.1.11"
 tauri-plugin-notification = "2"
 gethostname = "0.5"
-local-ip-address = "0.6"
 reqwest = { version = "0.13.5", features = ["stream"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 percent-encoding = "2.3.2"

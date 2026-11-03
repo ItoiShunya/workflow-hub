@@ -401,11 +401,8 @@ fn setup_mdns(app: AppHandle, id: String, display: String, discovered: Discovere
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-async fn handle_connection(websocket: WebSocket, app: AppHandle, name: String) {
+async fn handle_connection(websocket: WebSocket, app: AppHandle) {
     let (mut tx, mut rx) = websocket.split();
-
-    let hello = serde_json::json!({ "type": "hello", "name": name }).to_string();
-    let _ = tx.send(Message::text(hello)).await;
 
     let mut ticker = tokio::time::interval(PING_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -443,16 +440,14 @@ async fn handle_connection(websocket: WebSocket, app: AppHandle, name: String) {
     println!("WebSocket: 接続が切れました");
 }
 
-fn setup_server(app: AppHandle, name: String, trusted: Trusted) {
+fn setup_server(app: AppHandle, trusted: Trusted) {
     tauri::async_runtime::spawn(async move {
         let ws_app = app.clone();
-        let ws_name = name.clone();
         let ws_route = warp::path("ws").and(warp::ws()).map(move |ws: warp::ws::Ws| {
             let app = ws_app.clone();
-            let name = ws_name.clone();
             // 認証前の相手から巨大なメッセージを送り込まれないよう、1MBに制限する
             ws.max_message_size(1024 * 1024)
-                .on_upgrade(move |websocket| handle_connection(websocket, app, name))
+                .on_upgrade(move |websocket| handle_connection(websocket, app))
         });
 
         let state = warp::any().map(move || (app.clone(), trusted.clone()));
@@ -566,8 +561,8 @@ pub fn run() {
             }));
             let discovered: Discovered = Arc::new(Mutex::new(HashMap::new()));
             app.manage(DiscoveredState(discovered.clone()));
-            setup_mdns(app.handle().clone(), id.clone(), display, discovered);
-            setup_server(app.handle().clone(), id, trusted);
+            setup_mdns(app.handle().clone(), id, display, discovered);
+            setup_server(app.handle().clone(), trusted);
             setup_tray(app)?;
 
             // ショートカット Ctrl+Shift+Y：画面を開かずにクリップボードを相手へ送る

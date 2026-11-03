@@ -11,8 +11,6 @@ import {
 } from "@tauri-apps/plugin-notification";
 import { readText, writeText } from "tauri-plugin-clipboard-api";
 
-console.log("システムの監視を開始しました...");
-
 // ---------- 画面の部品 ----------
 const $text = document.getElementById("text") as HTMLTextAreaElement;
 const $files = document.getElementById("files") as HTMLDivElement;
