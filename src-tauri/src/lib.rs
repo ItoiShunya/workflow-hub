@@ -325,24 +325,16 @@ fn setup_mdns(app: AppHandle, id: String, display: String, discovered: Discovere
             }
         };
 
-        let ip = loop {
-            match local_ip_address::local_ip() {
-                Ok(ip) => break ip.to_string(),
-                Err(e) => {
-                    eprintln!("ローカルIPを取得できません。再試行します: {e}");
-                    thread::sleep(Duration::from_secs(5));
-                }
-            }
-        };
+        // IPは空にして、アドレスの自動追従（enable_addr_auto）に任せる。
+        // Wi-Fiの切断・再接続やIPの変化があっても、ライブラリが登録内容を更新して、相手に知らせ直す
         let host = format!("{}.local.", id);
 
         // 表示名はTXTレコードに入れて相手に伝える（名前そのものはIDにする）
         let mut props: HashMap<String, String> = HashMap::new();
         props.insert("name".to_string(), display);
 
-        let my_service = match ServiceInfo::new(SERVICE_TYPE, &id, &host, ip.as_str(), PORT, props)
-        {
-            Ok(s) => s,
+        let my_service = match ServiceInfo::new(SERVICE_TYPE, &id, &host, "", PORT, props) {
+            Ok(s) => s.enable_addr_auto(),
             Err(e) => {
                 eprintln!("ServiceInfoの作成に失敗: {e}");
                 return;
