@@ -6709,6 +6709,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "tokio-util",
+ "uuid",
  "warp",
 ]
 

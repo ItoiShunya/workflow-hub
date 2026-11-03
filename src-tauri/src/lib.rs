@@ -25,13 +25,12 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 1ファイルの上限 4G
 type Trusted = Arc<Mutex<HashMap<String, String>>>;
 struct TrustedState(Trusted);
 
-// 画面に表示する名前（ホスト名そのまま。日本語もOK）。長すぎると mDNS のTXTに入らないので切る
+// 画面に表示する名前。macOSのホスト名は「xxx.local」のように末尾に付くことがあるので、
+// 最初の「.」より前だけを使う。長すぎると mDNS のTXTに入らないので切る
 fn display_name() -> String {
-    gethostname::gethostname()
-        .to_string_lossy()
-        .chars()
-        .take(40)
-        .collect()
+    let host = gethostname::gethostname().to_string_lossy().to_string();
+    let short = host.split('.').next().unwrap_or(&host);
+    short.chars().take(40).collect()
 }
 
 // 端末の識別子（初回起動時に作って保存する）。例: "wh-1a2b3c4d5e6f"
