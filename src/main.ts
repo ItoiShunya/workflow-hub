@@ -246,9 +246,13 @@ function sendTo(name: string, payload: Record<string, unknown>): boolean {
 type SendResult = "ok" | "unconfirmed" | "failed";
 const pendingAcks = new Map<string, () => void>();
 
-function sendTextWithAck(name: string, token: string, text: string): Promise<SendResult> {
+function sendTextWithAck(
+  name: string,
+  token: string,
+  text: string,
+  id: string = randomHex(8),
+): Promise<SendResult> {
   return new Promise((resolve) => {
-    const id = randomHex(8);
     const timer = window.setTimeout(() => {
       pendingAcks.delete(id);
       resolve("unconfirmed");
@@ -264,6 +268,67 @@ function sendTextWithAck(name: string, token: string, text: string): Promise<Sen
       resolve("failed");
     }
   });
+}
+
+// 接続を作り直す。長時間の放置などで、見かけ上は「つながっている」のに実際は切れている接続を捨てる。
+// 作り直した接続が開くまで待ち、開けば true を返す（イベントで待つので、ウィンドウを隠していても遅くならない）
+async function reconnect(name: string): Promise<boolean> {
+  const peer = findPeer(name);
+  if (!peer) return false;
+  const info = peer.info;
+  cancelRetry(info.name);
+
+  const old = peer.ws;
+  if (old) {
+    // 切れた接続は close() しても反応が返らないことがあるので、イベントを外して捨てる
+    old.onopen = old.onerror = old.onclose = null;
+    old.close();
+    peer.ws = null;
+  }
+  connectToPeer(info);
+
+  const ws = findPeer(name)?.ws;
+  if (!ws) return false;
+  return new Promise((resolve) => {
+    const t = window.setTimeout(() => resolve(false), 3000);
+    ws.addEventListener(
+      "open",
+      () => {
+        window.clearTimeout(t);
+        resolve(true);
+      },
+      { once: true },
+    );
+    ws.addEventListener(
+      "close",
+      () => {
+        window.clearTimeout(t);
+        resolve(false);
+      },
+      { once: true },
+    );
+  });
+}
+
+// 返事（ack）がなければ、接続が切れている可能性が高い。接続を作り直して、1回だけ送り直す。
+// 同じIDで送り直すので、最初のも届いていた場合でも、受信側は1回しか処理しない
+async function sendTextReliably(name: string, token: string, text: string): Promise<SendResult> {
+  const id = randomHex(8);
+  const first = await sendTextWithAck(name, token, text, id);
+  if (first !== "unconfirmed") return first;
+
+  showLog("返事がないので、接続を作り直して送り直します…");
+  if (!(await reconnect(name))) return "unconfirmed";
+  return sendTextWithAck(name, token, text, id);
+}
+
+// 再送で同じ文章が2回届いても、1回しか処理しないよう、直近の送信IDを覚えておく
+const seenIds: string[] = [];
+function alreadySeen(id: string): boolean {
+  if (seenIds.includes(id)) return true;
+  seenIds.push(id);
+  if (seenIds.length > 50) seenIds.shift();
+  return false;
 }
 
 // ---------- ペアリング ----------
@@ -375,7 +440,7 @@ async function sendAll(name: string) {
   try {
     let textResult: SendResult = "ok";
     if (text) {
-      textResult = await sendTextWithAck(name, token, text);
+      textResult = await sendTextReliably(name, token, text);
       if (textResult === "failed") return; // 接続されていない（理由は sendTo が表示済み）
     }
 
@@ -580,7 +645,10 @@ async function handleIncoming(raw: string) {
         break;
       }
       // 「受け取った」と送信側へ返事をする
-      if (typeof msg.id === "string") sendTo(from, { type: "ack", id: msg.id });
+      if (typeof msg.id === "string") {
+        sendTo(from, { type: "ack", id: msg.id });
+        if (alreadySeen(msg.id)) break; // 再送で2回届いたものは、返事だけして処理しない
+      }
       if (autoAccept) {
         await deliverText(msg.text, true);
         showLog(`${labelOf(from)} から受け取りました`);
@@ -799,7 +867,7 @@ async function sendClipboardToPeer() {
   }
 
   const name = targets[0];
-  const result = await sendTextWithAck(name, trusted[name], text);
+  const result = await sendTextReliably(name, trusted[name], text);
   if (result === "ok") {
     await notify("届きました", `${labelOf(name)} に届きました`);
   } else if (result === "unconfirmed") {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -403,22 +403,48 @@ fn setup_mdns(app: AppHandle, id: String, display: String, discovered: Discovere
 }
 
 // --- WebSocket（メッセージ）とHTTP（ファイル）のサーバー ---
+// 接続の生存確認。一定間隔でpingを送り、相手（ブラウザは自動でpongを返す）から何も届かない状態が
+// 続いたら接続を閉じる。これで、ルーターやスリープで無音のまま切れた接続に気づき、
+// 相手側が自動で再接続できる。画面側（WebView）ではなくRust側で行うので、ウィンドウを隠していても遅くならない
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
 async fn handle_connection(websocket: WebSocket, app: AppHandle, name: String) {
     let (mut tx, mut rx) = websocket.split();
 
     let hello = serde_json::json!({ "type": "hello", "name": name }).to_string();
     let _ = tx.send(Message::text(hello)).await;
 
-    while let Some(result) = rx.next().await {
-        match result {
-            Ok(msg) => {
-                if let Ok(text) = msg.to_str() {
-                    let _ = app.emit("ws-message", text.to_string());
+    let mut ticker = tokio::time::interval(PING_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_seen = Instant::now();
+
+    loop {
+        tokio::select! {
+            incoming = rx.next() => {
+                match incoming {
+                    Some(Ok(msg)) => {
+                        last_seen = Instant::now(); // pongを含め、何か届いたら生きているとみなす
+                        if let Ok(text) = msg.to_str() {
+                            let _ = app.emit("ws-message", text.to_string());
+                        }
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("WebSocketエラー: {e}");
+                        break;
+                    }
+                    None => break,
                 }
             }
-            Err(e) => {
-                eprintln!("WebSocketエラー: {e}");
-                break;
+            _ = ticker.tick() => {
+                // スリープから復帰した直後も、ここで古い接続を閉じられる
+                if last_seen.elapsed() > IDLE_TIMEOUT {
+                    eprintln!("応答がないため、接続を閉じます");
+                    break;
+                }
+                if tx.send(Message::ping(Vec::<u8>::new())).await.is_err() {
+                    break;
+                }
             }
         }
     }
